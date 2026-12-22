@@ -24,7 +24,9 @@ hashcat / JtR.
 ## Features
 
 - Promiscuous 2.4 GHz capture of all 802.11 management **and** data frames.
-- Channel hopping (1–13) with an automatic channel hold during EAPOL capture.
+- Channel hopping (1–13) weighted toward the non-overlapping channels 1/6/11,
+  with a channel hold that re-arms only on real progress (new client, M1 sent,
+  or a new EAPOL handshake) and is hard-capped at 12 s per hold.
 - **Automatic attack, no keys needed**: once it sees a WPA-PSK beacon it
   associates to that AP to solicit a PMKID (AP-less attack) and sends
   disassociations to force EAPOL handshakes.
@@ -33,6 +35,8 @@ hashcat / JtR.
 - pcapng output (`SHB`/`IDB`/`EPB` + radiotap + hcxdumptool custom block) on the
   microSD under `/hcxdumptool-esp32/`.
 - Live statistics on the Cardputer display + verbose USB serial telemetry.
+- Per-channel dwell telemetry (`[coverage]` line every 30 s) to verify the hop
+  sequence actually covers the whole band and does not get stuck on one channel.
 - Display sleeps after 30 s idle; wake with any key.
 
 ## Hardware
@@ -100,11 +104,15 @@ AP to solicit its PMKID) is the *clientless* PMKID attack against the AP. The
 probe/auth/(re)assoc requests from clients and sends an EAPOL **M1** as a
 **data** frame with `addr2 = BSSID` spoofed, to make the client answer with M2.
 
-- **Verified on hardware (v0.2).** In a field test a client associated with
+- **Verified on hardware (v0.3).** In a field test a client associated with
   the rogue BSSID and answered M2, so the M1 data injection works on the
   ESP32-S3. It is still **experimental** and disabled by default: results
   depend on a client actually (re)associating while the device is on its
   channel.
+- Probe/auth responses are rate-limited per client (1 s cooldown); assoc
+  responses and M1 are limited to one per 2 s, and each client receives at
+  most 3 M1 frames per minute, so the rogue AP does not flood clients or get
+  stuck answering auth storms.
 - The serial log prints the `esp_wifi_80211_tx` return code of every rogue
   frame (`[rogue] tx=probe|auth|assoc|m1 rc=…`), and
   `[rogue] custom block escrito (M2 de …)` when a client M2 is captured.
@@ -113,7 +121,8 @@ probe/auth/(re)assoc requests from clients and sends an EAPOL **M1** as a
   AP/client/ANonce/SNonce, so `hcxpcapngtool` can rebuild the handshake.
 
 To enable (authorized lab testing only), set `#define APLESS_ROGUE_AP 0` to `1`
-in `firmware/src/main.cpp` and rebuild.
+in `firmware/src/main.cpp` and rebuild, or pass `-DAPLESS_ROGUE_AP=1` as a build
+flag (e.g. `PLATFORMIO_BUILD_FLAGS="-DAPLESS_ROGUE_AP=1" pio run`).
 
 A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
 [`dist/hcxdumptool-esp32s3-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-rogueap-merged.bin).
@@ -175,6 +184,7 @@ heap 42K            ← last line, dimmed
   when `APLESS_ROGUE_AP 1`).
 - `[rogue] custom block escrito (M2 de …)` — a client answered the rogue M1;
   the hcxdumptool custom block was written to the pcapng.
+- `[coverage] c1=… c2=… … c13=…` — per-channel dwell time in ms, every 30 s.
 - `[stats] ch=… pkts=… pps=… … tx=<ok>/<fail> … heap=…` — 1 Hz summary.
 
 ## Convert captures

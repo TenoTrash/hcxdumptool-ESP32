@@ -93,7 +93,7 @@ bool writeHeader(WriteFn out, void *ctx, const uint8_t mac[6], uint32_t snaplen)
     off += putOption(buf + off, SHB_HARDWARE, (uint16_t)(sizeof(hw) - 1), hw);
     static const char os[] = "ESP-IDF";
     off += putOption(buf + off, SHB_OS, (uint16_t)(sizeof(os) - 1), os);
-    static const char app[] = "hcxdumptool-esp32 0.2.0";
+    static const char app[] = "hcxdumptool-esp32 0.3.0";
     off += putOption(buf + off, SHB_USER_APPL, (uint16_t)(sizeof(app) - 1), app);
     off += putOption(buf + off, SHB_EOC, 0, nullptr);
 
