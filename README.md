@@ -87,6 +87,39 @@ extern "C" int ieee80211_raw_frame_sanity_check(int32_t arg, int32_t, int32_t) {
 }
 ```
 
+## Experimental: real AP-less (rogue AP)
+
+> ⚠️ **Compiled OUT by default.** The *real* AP-less attack (impersonate an AP
+> to solicit an EAPOL **M2** from a client) is gated by
+> `#define APLESS_ROGUE_AP 0` in `firmware/src/main.cpp`. The default binary
+> does **not** enable it.
+
+Terminology note: what the default firmware calls "AP-less" (associating to an
+AP to solicit its PMKID) is the *clientless* PMKID attack against the AP. The
+*real* AP-less is the inverse: the device acts as a rogue AP, answers
+probe/auth/(re)assoc requests from clients and sends an EAPOL **M1** as a
+**data** frame with `addr2 = BSSID` spoofed, to make the client answer with M2.
+
+- **Verified on hardware (v0.2).** In a field test a client associated with
+  the rogue BSSID and answered M2, so the M1 data injection works on the
+  ESP32-S3. It is still **experimental** and disabled by default: results
+  depend on a client actually (re)associating while the device is on its
+  channel.
+- The serial log prints the `esp_wifi_80211_tx` return code of every rogue
+  frame (`[rogue] tx=probe|auth|assoc|m1 rc=…`), and
+  `[rogue] custom block escrito (M2 de …)` when a client M2 is captured.
+- The TX M1 is also written to the pcapng (radiotap without FCS), together
+  with an hcxdumptool custom block (CBID `0xbad`) carrying the
+  AP/client/ANonce/SNonce, so `hcxpcapngtool` can rebuild the handshake.
+
+To enable (authorized lab testing only), set `#define APLESS_ROGUE_AP 0` to `1`
+in `firmware/src/main.cpp` and rebuild.
+
+A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
+[`dist/hcxdumptool-esp32s3-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-rogueap-merged.bin).
+The regular [`dist/hcxdumptool-esp32s3-merged.bin`](dist/hcxdumptool-esp32s3-merged.bin)
+stays at the default (rogue AP **off**).
+
 ## Flash
 
 **M5Launcher (recommended):** put
@@ -138,16 +171,24 @@ heap 42K            ← last line, dimmed
   `PMKID=<32 hex>` suffix appears when the M1 carries a PMKID.
 - `PMKID-CLIENT ap=… cli=… pmkid=…` — a PMKID captured directly from a client
   (re)association request (AP-less).
+- `[rogue] tx=probe|auth|assoc|m1 rc=…` — rogue AP response return code (only
+  when `APLESS_ROGUE_AP 1`).
+- `[rogue] custom block escrito (M2 de …)` — a client answered the rogue M1;
+  the hcxdumptool custom block was written to the pcapng.
 - `[stats] ch=… pkts=… pps=… … tx=<ok>/<fail> … heap=…` — 1 Hz summary.
 
 ## Convert captures
 
 ```bash
-hcxpcapngtool -o hashes.22000 hcxdump.pcapng
+hcxpcapngtool --all -o hashes.22000 hcxdump.pcapng
 ```
 
 `WPA*01…` lines are PMKIDs, `WPA*02…` lines are EAPOL handshakes. Then crack
 with hashcat mode 22000 or JtR.
+
+> Use `--all` to also extract the rogue-AP (M1+M2 "challenge") handshakes;
+> without it `hcxpcapngtool` keeps only the most complete handshakes and may
+> skip them.
 
 ## Credits
 

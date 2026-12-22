@@ -131,14 +131,23 @@ bool parseEapol(const uint8_t *frame, uint16_t len, eapol_info_t &out)
     out.replay_count = be64(frame + llc + 17);
     out.nonce     = frame + llc + 25;           /* ANONCE (M1/M3) o SNONCE (M2) */
 
-    /* PMKID: solo en M1 (key data: vendor IE 0xdd o RSN IE 0x30) */
-    if (hs == 1 && len >= llc + 107 + 22) {
-        uint16_t wpadatalen = be16(frame + llc + 105);
-        const uint8_t *kd = frame + llc + 107;
-        if (wpadatalen >= (1 + 1 + 4 + 16)) {
-            if (extractPmkidFromIEs(kd, wpadatalen, out.pmkid)) {
+    /* PMKID: solo en M1 (key data: vendor IE 0xdd o RSN IE 0x30).
+     * El MIC puede ser de 16 bytes (CCMP, lo común) o de 24 bytes
+     * (GCMP-256 / AKM 00-0F-AC:12). Probamos los dos candidatos y nos
+     * quedamos con el primero cuyo key_data_len sea consistente con el
+     * largo real del frame (offset_keydata + key_data_len <= len). */
+    if (hs == 1) {
+        for (int c = 0; c < 2; c++) {
+            uint16_t dlen_off = (c == 0) ? 105 : 113;  /* MIC 16 / MIC 24 */
+            uint16_t data_off = (c == 0) ? 107 : 115;
+            if (len < llc + dlen_off + 2) continue;
+            uint16_t wpadatalen = be16(frame + llc + dlen_off);
+            if (llc + data_off + wpadatalen > len) continue;  /* no consistente */
+            if (wpadatalen >= (1 + 1 + 4 + 16) &&
+                extractPmkidFromIEs(frame + llc + data_off, wpadatalen, out.pmkid)) {
                 out.has_pmkid = true;
             }
+            break;  /* candidato consistente: no probar el siguiente */
         }
     }
     return true;

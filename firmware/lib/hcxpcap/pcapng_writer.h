@@ -16,13 +16,17 @@ typedef bool (*WriteFn)(const uint8_t *data, size_t len, void *ctx);
 /* Writes Section Header Block + Interface Description Block. */
 bool writeHeader(WriteFn out, void *ctx, const uint8_t mac[6], uint32_t snaplen);
 
-/* Writes one Enhanced Packet Block: minimal radiotap header + 802.11 frame. */
+/* Writes one Enhanced Packet Block: minimal radiotap header + 802.11 frame.
+ * `has_fcs` setea la flag FCS del radiotap: las tramas RX del ESP32 incluyen
+ * el FCS de 4 bytes, las tramas TX inyectadas (p. ej. el EAPOL M1 del rogue
+ * AP) no. */
 bool writePacket(WriteFn out, void *ctx,
                  uint64_t tsNs,
                  uint16_t freqMHz,
                  int8_t rssi,
                  const uint8_t *frame,
-                 size_t frameLen);
+                 size_t frameLen,
+                 bool has_fcs);
 
 /* Metadata for the hcxdumptool custom block (PMKID / roaming attack). Pass
  * nullptr for fields that are not known yet (they are written as zeros). */

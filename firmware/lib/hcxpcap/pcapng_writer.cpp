@@ -14,14 +14,15 @@ namespace hcxpcap {
 
 /* Minimal radiotap header:
  *   version=0, pad=0, len=16, present=FLAGS|CHANNEL|DBM_ANTSIGNAL
- *   flags=0 (no FCS), channel (freq + flags=0), dbm signal (rssi).
+ *   flags=FCS (solo RX), channel (freq + flags=0), dbm signal (rssi).
  * Field alignment is relative to the start of the radiotap header:
  *   [0..7] header, [8] flags, [9] pad, [10..13] channel, [14] dbm, [15] pad. */
 static constexpr size_t RADIOTAP_LEN = 16;
 
 static void buildRadiotap(uint8_t rt[RADIOTAP_LEN],
                           uint16_t freqMHz,
-                          int8_t rssi)
+                          int8_t rssi,
+                          bool has_fcs)
 {
     memset(rt, 0, RADIOTAP_LEN);
     rt[0] = 0x00; /* version */
@@ -37,8 +38,8 @@ static void buildRadiotap(uint8_t rt[RADIOTAP_LEN],
     rt[6] = (uint8_t)((present >> 16) & 0xff);
     rt[7] = (uint8_t)((present >> 24) & 0xff);
 
-    /* rt[8] flags: FCS is present (ESP32 sig_len includes the 4-byte FCS) */
-    rt[8] = IEEE80211_RADIOTAP_F_FCS;
+    /* rt[8] flags: RX del ESP32 incluye el FCS de 4 bytes; TX inyectado no. */
+    rt[8] = has_fcs ? (uint8_t)IEEE80211_RADIOTAP_F_FCS : 0;
     /* rt[9] pad for 2-byte channel alignment */
     rt[10] = (uint8_t)(freqMHz & 0xff);
     rt[11] = (uint8_t)(freqMHz >> 8);
@@ -92,7 +93,7 @@ bool writeHeader(WriteFn out, void *ctx, const uint8_t mac[6], uint32_t snaplen)
     off += putOption(buf + off, SHB_HARDWARE, (uint16_t)(sizeof(hw) - 1), hw);
     static const char os[] = "ESP-IDF";
     off += putOption(buf + off, SHB_OS, (uint16_t)(sizeof(os) - 1), os);
-    static const char app[] = "hcxdumptool-esp32 0.1.0";
+    static const char app[] = "hcxdumptool-esp32 0.2.0";
     off += putOption(buf + off, SHB_USER_APPL, (uint16_t)(sizeof(app) - 1), app);
     off += putOption(buf + off, SHB_EOC, 0, nullptr);
 
@@ -131,7 +132,8 @@ bool writePacket(WriteFn out, void *ctx,
                  uint16_t freqMHz,
                  int8_t rssi,
                  const uint8_t *frame,
-                 size_t frameLen)
+                 size_t frameLen,
+                 bool has_fcs)
 {
     if (out == nullptr) return false;
     if (frame == nullptr && frameLen != 0) return false;
@@ -150,7 +152,7 @@ bool writePacket(WriteFn out, void *ctx,
     off = EPB_SIZE;
 
     uint8_t rt[RADIOTAP_LEN];
-    buildRadiotap(rt, freqMHz, rssi);
+    buildRadiotap(rt, freqMHz, rssi, has_fcs);
     memcpy(buf + off, rt, RADIOTAP_LEN);
     off += RADIOTAP_LEN;
 
