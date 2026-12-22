@@ -1,0 +1,168 @@
+# HCXDUMPTOOL-ESP32
+
+A portable port of [hcxdumptool](https://github.com/ZerBea/hcxdumptool) to the
+**ESP32-S3**, targeting the **M5Stack Cardputer / Cardputer ADV**.
+
+It captures WPA/WPA2/WPA3 key material on 2.4 GHz — **PMKIDs** (including the
+AP-less / client attack) and **EAPOL handshakes** — and writes them as standard
+**pcapng** files on the microSD card, ready to be converted with
+[`hcxpcapngtool`](https://github.com/ZerBea/hcxtools) and cracked with
+hashcat / JtR.
+
+> ⚠️ **Authorized testing only.**
+> This tool actively sends deauthentication / disassociation frames and
+> provokes client reassociations. Use it **only** on networks you own or are
+> explicitly authorized to test. Unauthorized use is illegal in most
+> jurisdictions. You are solely responsible for how you use it.
+>
+> **It is armed by default**: the device starts attacking as soon as it boots
+> (no key press, no confirmation). Prepare the lab and obtain the necessary
+> permissions **before** powering it on.
+
+---
+
+## Features
+
+- Promiscuous 2.4 GHz capture of all 802.11 management **and** data frames.
+- Channel hopping (1–13) with an automatic channel hold during EAPOL capture.
+- **Automatic attack, no keys needed**: once it sees a WPA-PSK beacon it
+  associates to that AP to solicit a PMKID (AP-less attack) and sends
+  disassociations to force EAPOL handshakes.
+- **Client-side PMKID** capture from (re)association requests.
+- PMKID detection in both **vendor IE (0xDD)** and **RSN IE (0x30)** formats.
+- pcapng output (`SHB`/`IDB`/`EPB` + radiotap + hcxdumptool custom block) on the
+  microSD under `/hcxdumptool-esp32/`.
+- Live statistics on the Cardputer display + verbose USB serial telemetry.
+- Display sleeps after 30 s idle; wake with any key.
+
+## Hardware
+
+- M5Stack **Cardputer** or **Cardputer ADV** (ESP32-S3).
+- A microSD card (any size; a few MB per session is enough).
+- USB-C cable for serial / flashing.
+
+## Repository layout
+
+```
+.
+├── firmware/        PlatformIO project (the port itself)
+│   ├── src/main.cpp
+│   ├── include/     vendored 802.11 / pcapng headers (from hcxdumptool)
+│   └── lib/hcxpcap/ EAPOL / attack / pcapng writers
+├── patcher/         Compiler patch to allow raw frame injection (Arduino IDE)
+├── dist/            Prebuilt merged image (ready to flash)
+├── README.md
+└── LICENSE
+```
+
+## Build (PlatformIO)
+
+```bash
+cd firmware
+pio run
+```
+
+The post-build script produces `firmware/dist/hcxdumptool-esp32s3-merged.bin`,
+a single image containing bootloader + partition table + application.
+
+### Raw frame injection
+
+The ESP32 Arduino core blocks transmission of "non-standard" 802.11 frames
+(deauth, disassoc, raw association requests, …) inside the weak function
+`ieee80211_raw_frame_sanity_check()`.
+
+This port enables injection in two ways:
+
+1. **PlatformIO (already configured)** — `src/main.cpp` overrides the sanity
+   check symbol, and `platformio.ini` passes `-Wl,-z,muldefs` so the override
+   wins over the weak core symbol. No patching required.
+2. **Arduino IDE** — run the scripts in [`patcher/`](patcher/README.md). They
+   relax the same check in the ESP32 core's `platform.txt`.
+
+The runtime override (same in both cases) is:
+
+```cpp
+extern "C" int ieee80211_raw_frame_sanity_check(int32_t arg, int32_t, int32_t) {
+    return (arg == 31337) ? 1 : 0;   /* n0xa magic value */
+}
+```
+
+## Flash
+
+**M5Launcher (recommended):** put
+[`dist/hcxdumptool-esp32s3-merged.bin`](dist/hcxdumptool-esp32s3-merged.bin) on
+the SD card and launch it from M5Launcher.
+
+**esptool:**
+
+```bash
+esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
+  write_flash 0x0 dist/hcxdumptool-esp32s3-merged.bin
+```
+
+## Usage
+
+> ⚠️ **Prepare the lab BEFORE powering on.** There is no arming toggle. The
+> moment the device boots it begins sending deauthentication / disassociation
+> frames and associating to every WPA-PSK AP it sees. Set up an isolated,
+> authorized test environment and obtain any required permissions **before**
+> connecting power.
+
+1. Insert a microSD card.
+2. Flash and power on. A splash screen shows for 4 s, then capture **and the
+   automatic attack** start immediately — no key press, no confirmation.
+3. The capture file is written to `/hcxdumptool-esp32/hcxdump.pcapng`
+   (increments: `hcxdump1.pcapng`, `hcxdump2.pcapng`, …) on the SD card.
+4. To stop, power off. Data is flushed periodically and the pcapng header is
+   written before capture begins, so files are valid even after an abrupt
+   power-off.
+
+### Main screen
+
+```
+CH 6   PKT 1234   DROP 0
+BCN 512  PRB 88
+APs 14   TX 200/30
+CLIENTs 7
+ASSOC 14  DISS 14
+─────────────────────
+heap 42K            ← last line, dimmed
+```
+
+### Serial output (115200 baud)
+
+- `NEW AP: bssid=… ch=… rssi=… ssid=…` — first time a beacon is seen.
+- `ASSOC AP …` / `DISASSOC CLI …` — an attack was sent toward an AP or a
+  broadcast to its clients.
+- `EAPOL M1|M2|M3|M4 ap=… cli=… rc=…` — an EAPOL frame was captured; a
+  `PMKID=<32 hex>` suffix appears when the M1 carries a PMKID.
+- `PMKID-CLIENT ap=… cli=… pmkid=…` — a PMKID captured directly from a client
+  (re)association request (AP-less).
+- `[stats] ch=… pkts=… pps=… … tx=<ok>/<fail> … heap=…` — 1 Hz summary.
+
+## Convert captures
+
+```bash
+hcxpcapngtool -o hashes.22000 hcxdump.pcapng
+```
+
+`WPA*01…` lines are PMKIDs, `WPA*02…` lines are EAPOL handshakes. Then crack
+with hashcat mode 22000 or JtR.
+
+## Credits
+
+- [**ZerBea**](https://github.com/ZerBea) — original `hcxdumptool`, the pcapng
+  layout and the hash format used here.
+- [**n0xa**](https://github.com/n0xa/m5stick-nemo) — NEMO project and the
+  `ieee80211_raw_frame_sanity_check` bypass concept.
+- [**Spacehuhn**](https://github.com/SpacehuhnTech/esp8266_deauther) — original
+  raw-frame patch.
+- **@bmorcelli** (PR #84) and **@danny8972** — patcher improvements.
+- The patcher scripts in `patcher/` come from the
+  [Evil-M5Project](https://github.com/7h30th3r0n3/Evil-M5Project) prerequisites
+  directory.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The vendored 802.11 / pcapng headers and the hash
+format are derived from hcxdumptool (MIT, © 2000-2026 ZeroBeat).
