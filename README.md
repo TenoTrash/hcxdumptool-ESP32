@@ -29,12 +29,16 @@ hashcat / JtR.
   or a new EAPOL handshake) and is hard-capped at 12 s per hold.
 - **Automatic attack, no keys needed**: once it sees a WPA-PSK beacon it
   associates to that AP to solicit a PMKID (AP-less attack) and sends
-  disassociations to force EAPOL handshakes.
+  disassociations to force EAPOL handshakes. Gateable off with
+  `-DAUTO_ATTACK=0` for a 100% passive build; APs that require PMF (MFPR) are
+  skipped for deauth/disassoc (protected management frames reject them).
 - **Client-side PMKID** capture from (re)association requests.
 - PMKID detection in both **vendor IE (0xDD)** and **RSN IE (0x30)** formats.
 - pcapng output (`SHB`/`IDB`/`EPB` + radiotap + hcxdumptool custom block) on the
   microSD under `/hcxdumptool-esp32/`.
-- Live statistics on the Cardputer display + verbose USB serial telemetry.
+- Anti-flicker status screen (8-bit sprite) with a channel-coverage strip,
+  live "loot" counters (distinct handshakes and distinct PMKID sources), and
+  channel-hold/REC indicators, plus verbose USB serial telemetry.
 - Per-channel dwell telemetry (`[coverage]` line every 30 s) to verify the hop
   sequence actually covers the whole band and does not get stuck on one channel.
 - Display sleeps after 30 s idle; wake with any key.
@@ -52,9 +56,11 @@ hashcat / JtR.
 ├── firmware/        PlatformIO project (the port itself)
 │   ├── src/main.cpp
 │   ├── include/     vendored 802.11 / pcapng headers (from hcxdumptool)
-│   └── lib/hcxpcap/ EAPOL / attack / pcapng writers
+│   ├── lib/hcxpcap/ EAPOL / attack / pcapng writers + IE parsing (host-testable)
+│   ├── test/        host test for the IE parser (`make -C test`)
+│   └── merge_bin.py post-build: versioned merged image into dist/
 ├── patcher/         Compiler patch to allow raw frame injection (Arduino IDE)
-├── dist/            Prebuilt merged image (ready to flash)
+├── dist/            Prebuilt merged images (ready to flash)
 ├── README.md
 └── LICENSE
 ```
@@ -66,8 +72,9 @@ cd firmware
 pio run
 ```
 
-The post-build script produces `firmware/dist/hcxdumptool-esp32s3-merged.bin`,
-a single image containing bootloader + partition table + application.
+The post-build script produces `dist/hcxdumptool-esp32s3-v0.5-merged.bin`
+(`-rogueap-` when `APLESS_ROGUE_AP=1`), a single image containing bootloader +
+partition table + application.
 
 ### Raw frame injection
 
@@ -125,21 +132,21 @@ in `firmware/src/main.cpp` and rebuild, or pass `-DAPLESS_ROGUE_AP=1` as a build
 flag (e.g. `PLATFORMIO_BUILD_FLAGS="-DAPLESS_ROGUE_AP=1" pio run`).
 
 A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
-[`dist/hcxdumptool-esp32s3-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-rogueap-merged.bin).
-The regular [`dist/hcxdumptool-esp32s3-merged.bin`](dist/hcxdumptool-esp32s3-merged.bin)
+[`dist/hcxdumptool-esp32s3-v0.5-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-rogueap-merged.bin).
+The regular [`dist/hcxdumptool-esp32s3-v0.5-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-merged.bin)
 stays at the default (rogue AP **off**).
 
 ## Flash
 
 **M5Launcher (recommended):** put
-[`dist/hcxdumptool-esp32s3-merged.bin`](dist/hcxdumptool-esp32s3-merged.bin) on
+[`dist/hcxdumptool-esp32s3-v0.5-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-merged.bin) on
 the SD card and launch it from M5Launcher.
 
 **esptool:**
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
-  write_flash 0x0 dist/hcxdumptool-esp32s3-merged.bin
+  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.5-merged.bin
 ```
 
 ## Usage
@@ -162,14 +169,20 @@ esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
 ### Main screen
 
 ```
-CH 6   PKT 1234   DROP 0
-BCN 512  PRB 88
-APs 14   TX 200/30
-CLIENTs 7
-ASSOC 14  DISS 14
-─────────────────────
-heap 42K            ← last line, dimmed
+CH 6 *                                     REC ●
+▁▂▃▄▅▆████▆▅▄                            ← coverage 1–13 (current highlighted)
+
+   HANDSHAKES            PMKID
+       3                   12
+
+APs 14   STA 7
+deauth 28
+pkt 1234  drop 0  tx 200/30  heap 148K
 ```
+
+`*` = channel hold active. `●` = REC (writing to SD). The rogue build
+(`APLESS_ROGUE_AP=1`) adds a third `ROGUE M2` tile. `drop` and `heap` turn
+red when they exceed their thresholds.
 
 ### Serial output (115200 baud)
 

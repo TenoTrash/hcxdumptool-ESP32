@@ -3,6 +3,8 @@
 /*===========================================================================*/
 #include "eapol.h"
 
+#include "ieparse.h"
+
 #include "esp_compat.h"
 #include "types.h"
 #include "ieee80211.h"
@@ -24,11 +26,16 @@ static inline uint64_t be64(const uint8_t *p)
     return v;
 }
 
-/* MAC header length in bytes for a data frame (24 + 2 if QoS data). */
-static inline uint16_t macHeaderLen(uint8_t fc0)
+/* MAC header length in bytes for a data frame:
+ *   24 base + 2 QoS + 4 HT Control (bit Order del fc1, solo QoS) + 6 4-address (WDS). */
+static inline uint16_t macHeaderLen(uint8_t fc0, uint8_t fc1)
 {
     uint8_t subtype = (fc0 >> 4) & 0x0F;
-    return (uint16_t)(24 + ((subtype & 0x08) ? 2 : 0));
+    bool qos = (subtype & 0x08) != 0;
+    uint16_t n = 24 + (qos ? 2 : 0);
+    if (qos && (fc1 & 0x80)) n += 4;        /* HT Control presente */
+    if ((fc1 & 0x03) == 0x03) n += 6;       /* 4 direcciones (WDS) */
+    return n;
 }
 
 bool isEapolFrame(const uint8_t *frame, uint16_t len)
@@ -38,55 +45,10 @@ bool isEapolFrame(const uint8_t *frame, uint16_t len)
     uint8_t type = (fc0 >> 2) & 0x03;
     if (type != IEEE80211_FTYPE_DATA) return false;
 
-    uint16_t llc = macHeaderLen(fc0);
+    uint16_t llc = macHeaderLen(fc0, frame[1]);
     if (len < llc + 8) return false;
     /* LLC/SNAP EtherType (big endian) at llc+6 */
     return be16(frame + llc + 6) == LLC_TYPE_AUTH; /* 0x888e */
-}
-
-/* busca el PMKID en un buffer de IEs (vendor IE 0xdd o RSN IE 0x30) */
-static bool extractPmkidFromIEs(const uint8_t *ies, uint16_t len, uint8_t pmkid[16])
-{
-    uint16_t off = 0;
-    while (off + 2 <= len) {
-        uint8_t id = ies[off];
-        uint8_t ln = ies[off + 1];
-        off += 2;
-        if (off + ln > len) break;
-
-        if (id == TAG_VENDOR && ln >= 20) {
-            /* vendor IE: tag + len + pmkoui(4) + pmkid(16) */
-            if (memcmp(ies + off, rsnpmkid, SUITE_SIZE) == 0) {
-                memcpy(pmkid, ies + off + 4, PMKID_MAX);
-                return true;
-            }
-        } else if (id == 0x30) {
-            /* RSN IE: ...+pmkid_count(2)+pmkid(16) */
-            const uint8_t *p = ies + off;
-            const uint8_t *end = ies + off + ln;
-            p += 6;  /* version(2) + group(4) */
-            if (p + 2 > end) { off += ln; continue; }
-            uint16_t pcount = p[0] | (p[1] << 8);
-            p += 2;
-            if (pcount > (uint16_t)(end - p) / 4) { off += ln; continue; }
-            p += pcount * 4;
-            if (p + 2 > end) { off += ln; continue; }
-            uint16_t acount = p[0] | (p[1] << 8);
-            p += 2;
-            if (acount > (uint16_t)(end - p) / 4) { off += ln; continue; }
-            p += acount * 4;
-            p += 2;  /* capabilities(2) */
-            if (p + 2 > end) { off += ln; continue; }
-            uint16_t pc = p[0] | (p[1] << 8);
-            p += 2;
-            if (pc >= 1 && p + 16 <= end) {
-                memcpy(pmkid, p, 16);
-                return true;
-            }
-        }
-        off += ln;
-    }
-    return false;
 }
 
 bool parseEapol(const uint8_t *frame, uint16_t len, eapol_info_t &out)
@@ -99,7 +61,7 @@ bool parseEapol(const uint8_t *frame, uint16_t len, eapol_info_t &out)
     uint8_t type = (fc0 >> 2) & 0x03;
     if (type != IEEE80211_FTYPE_DATA) return false;
 
-    uint16_t llc = macHeaderLen(fc0);
+    uint16_t llc = macHeaderLen(fc0, fc1);
     if (len < llc + 12 + 8) return false;          /* hasta keyinfo */
     if (be16(frame + llc + 6) != LLC_TYPE_AUTH) return false;
 
