@@ -97,6 +97,8 @@ struct rx_pkt_t {
 
 static QueueHandle_t s_rxQueue = nullptr;
 static fs::File s_outFile;
+static bool     s_captureOpened = false;   /* apertura perezosa del pcapng */
+static uint8_t  s_ifaceMac[6] = {0};       /* MAC leída en setup(), usada por writerTask */
 
 static uint32_t s_rxCount     = 0;
 static uint32_t s_beaconCount = 0;
@@ -898,16 +900,68 @@ static bool cliApWritten(const uint8_t *client, const uint8_t *bssid)
     return false;
 }
 
+/* dedup de ESCRITURA de EAPOL: una copia por (AP, cliente, mensaje, replay
+ * counter). Las retransmisiones exactas (mismo replay, mismo tipo) se
+ * descartan para no inflar el pcapng. Tabla separada de eapolAlreadyLogged
+ * (que solo evita spam en el log). Evicción LRU como s_apWritten. */
+#define EAPOL_WRITTEN_MAX 128
+struct eapol_written_key_t {
+    uint8_t  ap[6];
+    uint8_t  client[6];
+    uint8_t  hs;
+    uint64_t replay_count;
+};
+static eapol_written_key_t s_eapolWritten[EAPOL_WRITTEN_MAX];
+static uint32_t            s_eapolWrittenLast[EAPOL_WRITTEN_MAX];
+static int                 s_eapolWrittenCount = 0;
+
+static bool eapolAlreadyWritten(const rx_pkt_t &pkt)
+{
+    hcxpcap::eapol_info_t info;
+    if (!hcxpcap::parseEapol(pkt.data, pkt.len, info)) return false;
+
+    uint32_t now = millis();
+    for (int i = 0; i < s_eapolWrittenCount; i++) {
+        if (s_eapolWritten[i].hs == (uint8_t)info.handshake &&
+            s_eapolWritten[i].replay_count == info.replay_count &&
+            memcmp(s_eapolWritten[i].ap, info.mac_ap, 6) == 0 &&
+            memcmp(s_eapolWritten[i].client, info.mac_client, 6) == 0) {
+            s_eapolWrittenLast[i] = now;
+            return true;
+        }
+    }
+    int slot;
+    if (s_eapolWrittenCount < EAPOL_WRITTEN_MAX) {
+        slot = s_eapolWrittenCount++;
+    } else {
+        int oldest = 0;
+        for (int i = 1; i < EAPOL_WRITTEN_MAX; i++) {
+            if (s_eapolWrittenLast[i] < s_eapolWrittenLast[oldest]) oldest = i;
+        }
+        slot = oldest;
+    }
+    memcpy(s_eapolWritten[slot].ap, info.mac_ap, 6);
+    memcpy(s_eapolWritten[slot].client, info.mac_client, 6);
+    s_eapolWritten[slot].hs = (uint8_t)info.handshake;
+    s_eapolWritten[slot].replay_count = info.replay_count;
+    s_eapolWrittenLast[slot] = now;
+    return false;
+}
+
 /* Decide si un paquete encolado se escribe al pcapng. */
 static bool shouldWrite(const rx_pkt_t &pkt)
 {
-    if (pkt.is_tx) return true;   /* el M1 inyectado (rogue) siempre se escribe */
-
     uint8_t type    = (pkt.data[0] >> 2) & 0x03;
     uint8_t subtype = (pkt.data[0] >> 4) & 0x0F;
 
-    /* EAPOL (datos): SIEMPRE se escribe, sin dedup. */
-    if (type == 2 && hcxpcap::isEapolFrame(pkt.data, pkt.len)) return true;
+    /* EAPOL (datos): una copia por (AP, cliente, mensaje, replay counter); las
+     * retransmisiones exactas se descartan. Aplica también al M1 rogue
+     * inyectado (is_tx), que llega por la misma vía (type=DATA, LLC 0x888e). */
+    if (type == 2 && hcxpcap::isEapolFrame(pkt.data, pkt.len)) {
+        return !eapolAlreadyWritten(pkt);
+    }
+
+    if (pkt.is_tx) return true;   /* TX no-EAPOL (no debería ocurrir) */
 
     if (type != 0) return false;      /* resto de data/ctl: no se escribe */
 
@@ -930,18 +984,47 @@ static bool shouldWrite(const rx_pkt_t &pkt)
     return false;
 }
 
+/* Declaración anticipada: writerTask la usa para crear el archivo perezosamente. */
+static String makeFilename();
+
 /* Writer task: drain RX queue -> EPB -> SD. Aquí sí se puede loguear. */
 static void writerTask(void *arg)
 {
     rx_pkt_t pkt;
     uint32_t sinceFlush = 0;
     uint32_t pktLogged  = 0;
+    bool     warnedOpenFail = false;
 
     for (;;) {
         if (xQueueReceive(s_rxQueue, &pkt, portMAX_DELAY) != pdTRUE) continue;
 
         uint64_t tsNs = pkt.ts_us * 1000ULL;
         if (shouldWrite(pkt)) {
+            /* apertura perezosa: crear el pcapng recién ante el PRIMER paquete
+             * a escribir (evita huérfanos de 300 B de setup()). */
+            if (!s_captureOpened) {
+                s_filename = makeFilename();
+                s_outFile = SD.open(s_filename, FILE_WRITE);
+                if (!s_outFile) {
+                    if (!warnedOpenFail) {
+                        Serial.println("WARN: no se pudo crear el archivo pcapng (reintentando)");
+                        warnedOpenFail = true;
+                    }
+                    s_writeErr++;
+                    continue;   /* reintentar en el próximo paquete */
+                }
+                if (!hcxpcap::writeHeader(fileWrite, &s_outFile, s_ifaceMac, SNAPLEN,
+                                          "hcxdumptool-esp32 " FW_VERSION)) {
+                    Serial.println("WARN: error escribiendo cabecera pcapng");
+                }
+                /* custom block (formato hcxdumptool): metadata en cero en pasiva */
+                hcxpcap::custom_block_meta_t meta;
+                hcxpcap::writeCustomBlock(fileWrite, &s_outFile, meta);
+                s_outFile.flush();
+                s_captureOpened = true;
+                Serial.printf("capture ACTIVE -> %s\n", s_filename.c_str());
+            }
+
             bool ok = hcxpcap::writePacket(fileWrite, &s_outFile, tsNs,
                                            pkt.freq_mhz, pkt.rssi,
                                            pkt.data, pkt.len,
@@ -997,6 +1080,18 @@ static String makeFilename()
         String name = (i == 0) ? CAPTURE_DIR "/hcxdump.pcapng"
                                : CAPTURE_DIR "/hcxdump" + String(i) + ".pcapng";
         if (!SD.exists(name)) return name;
+        /* huérfano de solo prólogo (<=300 B, sin EPBs): reusar el nombre
+         * borrándolo, para que FILE_WRITE lo cree de nuevo y no duplique la
+         * cabecera pcapng. */
+        fs::File f = SD.open(name, FILE_READ);
+        if (f) {
+            size_t sz = f.size();
+            f.close();
+            if (sz <= 300) {
+                SD.remove(name);
+                return name;
+            }
+        }
     }
     return CAPTURE_DIR "/hcxdump.pcapng";
 }
@@ -1111,14 +1206,15 @@ static void drawStatusContent(T &g)
         g.print("*");
     }
 
-    /* REC a la derecha: punto rojo + texto */
+    /* REC a la derecha: "REC" (rojo) cuando el pcapng ya se abrió; "WAIT"
+     * (ámbar) mientras espera el primer paquete. */
     g.setTextSize(1);
     g.setTextColor(TFT_WHITE, TFT_BLACK);
-    const char *rec = "REC";
+    const char *rec = s_captureOpened ? "REC" : "WAIT";
     int recX = W - g.textWidth(rec) - 4;
     g.setCursor(recX, 6);
     g.print(rec);
-    g.fillCircle(recX - 6, 10, 3, TFT_RED);
+    g.fillCircle(recX - 6, 10, 3, s_captureOpened ? TFT_RED : TFT_YELLOW);
 
     /* --- tira de cobertura: 13 barras (canales 1..13) --- */
     uint32_t cmax = 1;
@@ -1287,24 +1383,10 @@ void setup()
         Serial.printf("dir %s: exists\n", CAPTURE_DIR);
     }
 
-    uint8_t mac[6] = {0};
-    esp_wifi_get_mac(WIFI_IF_STA, mac);
-    s_filename = makeFilename();
-    s_outFile = SD.open(s_filename, FILE_WRITE);
-    Serial.printf("open %s: %s\n", s_filename.c_str(),
-                  s_outFile ? "OK" : "FAIL");
-    if (!s_outFile) {
-        Serial.println("FATAL: no se pudo crear el archivo");
-        for (;;) { delay(1000); }
-    }
-    if (!hcxpcap::writeHeader(fileWrite, &s_outFile, mac, SNAPLEN,
-                              "hcxdumptool-esp32 " FW_VERSION)) {
-        Serial.println("WARN: error escribiendo cabecera pcapng");
-    }
-    /* custom block (formato hcxdumptool) — metadata en cero en captura pasiva */
-    hcxpcap::custom_block_meta_t meta;
-    hcxpcap::writeCustomBlock(fileWrite, &s_outFile, meta);
-    s_outFile.flush();
+    /* MAC de la interfaz (para el pcapng). El archivo NO se abre acá: la
+     * apertura es perezosa en writerTask, ante el primer paquete a escribir
+     * (evita huérfanos de 300 B si la placa se resetea apenas arranca). */
+    esp_wifi_get_mac(WIFI_IF_STA, s_ifaceMac);
 
     /* --- WiFi sniffer --- */
     esp_err_t e;
@@ -1324,7 +1406,7 @@ void setup()
 #if APLESS_ROGUE_AP
     /* Rogue AP: BSSID = nuestra MAC; ANONCE + replay counter UNA sola vez
      * (no se regeneran por frame). Las plantillas M1 se rellenan aquí. */
-    memcpy(s_rogueBssid, mac, 6);
+    memcpy(s_rogueBssid, s_ifaceMac, 6);
     for (int i = 0; i < 32; i++) s_rogueAnonce[i] = (uint8_t)esp_random();
     s_rogueReplay = (uint16_t)(esp_random() & 0xffff);
     s_m1wpa1Len = hcxpcap::buildEapolM1Wpa1(s_m1wpa1, s_rogueAnonce, s_rogueReplay);
@@ -1344,9 +1426,6 @@ void setup()
         for (;;) { delay(1000); }
     }
     xTaskCreatePinnedToCore(writerTask, "writer", 16384, nullptr, 1, nullptr, 0);
-
-    Serial.printf("capture ACTIVE -> %s\n", s_filename.c_str());
-    Serial.println("----------------------------------------");
 }
 
 void loop()

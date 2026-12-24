@@ -39,8 +39,14 @@ hashcat / JtR.
 - **Write filtering keeps the pcapng small**: only the first beacon/probe
   response per BSSID is stored, probe requests are never written, and
   (re)association requests are deduped per client+BSSID (any that carry a PMKID
-  are always kept). Every EAPOL frame is always written, and the attack tracking
-  and UI counters still see every frame regardless of what reaches the file.
+  are always kept). EAPOL messages are deduped by AP + client + message +
+  replay counter, so identical retransmissions are dropped while one copy of
+  each distinct handshake message (M1/M2/M3/M4) is preserved. The attack
+  tracking and UI counters still see every frame regardless of what reaches
+  the file.
+- **Lazy capture-file open**: the pcapng is created only when the first frame
+  is actually written (not at boot), so a reset right after power-on no longer
+  leaves empty 300-byte orphan files on the SD card.
 - Anti-flicker status screen (8-bit sprite) with a channel-coverage strip,
   live "loot" counters (distinct handshakes and distinct PMKID sources), and
   channel-hold/REC indicators, plus verbose USB serial telemetry.
@@ -77,7 +83,7 @@ cd firmware
 pio run
 ```
 
-The post-build script produces `dist/hcxdumptool-esp32s3-v0.6-merged.bin`
+The post-build script produces `dist/hcxdumptool-esp32s3-v0.7-merged.bin`
 (`-rogueap-` when `APLESS_ROGUE_AP=1`), a single image containing bootloader +
 partition table + application.
 
@@ -137,21 +143,21 @@ in `firmware/src/main.cpp` and rebuild, or pass `-DAPLESS_ROGUE_AP=1` as a build
 flag (e.g. `PLATFORMIO_BUILD_FLAGS="-DAPLESS_ROGUE_AP=1" pio run`).
 
 A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
-[`dist/hcxdumptool-esp32s3-v0.6-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-rogueap-merged.bin).
-The regular [`dist/hcxdumptool-esp32s3-v0.6-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-merged.bin)
+[`dist/hcxdumptool-esp32s3-v0.7-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.7-rogueap-merged.bin).
+The regular [`dist/hcxdumptool-esp32s3-v0.7-merged.bin`](dist/hcxdumptool-esp32s3-v0.7-merged.bin)
 stays at the default (rogue AP **off**).
 
 ## Flash
 
 **M5Launcher (recommended):** put
-[`dist/hcxdumptool-esp32s3-v0.6-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-merged.bin) on
+[`dist/hcxdumptool-esp32s3-v0.7-merged.bin`](dist/hcxdumptool-esp32s3-v0.7-merged.bin) on
 the SD card and launch it from M5Launcher.
 
 **esptool:**
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
-  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.6-merged.bin
+  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.7-merged.bin
 ```
 
 ## Usage
@@ -166,10 +172,11 @@ esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
 2. Flash and power on. A splash screen shows for 4 s, then capture **and the
    automatic attack** start immediately — no key press, no confirmation.
 3. The capture file is written to `/hcxdumptool-esp32/hcxdump.pcapng`
-   (increments: `hcxdump1.pcapng`, `hcxdump2.pcapng`, …) on the SD card.
-4. To stop, power off. Data is flushed periodically and the pcapng header is
-   written before capture begins, so files are valid even after an abrupt
-   power-off.
+   (increments: `hcxdump1.pcapng`, `hcxdump2.pcapng`, …) on the SD card. The
+   file is opened lazily — when the first frame to store arrives — and the
+   serial `capture ACTIVE -> …` line marks that moment.
+4. To stop, power off. Data is flushed periodically, so the pcapng stays valid
+   even after an abrupt power-off.
 
 ### Main screen
 
@@ -186,12 +193,15 @@ heap 148K
 pkt 1234  drop 0  tx 200/30
 ```
 
-`*` = channel hold active. `●` = REC (writing to SD). The rogue build
+`*` = channel hold active. `●` = REC (writing to SD); before the first frame is
+stored the indicator shows `WAIT` (capture file not open yet). The rogue build
 (`APLESS_ROGUE_AP=1`) adds a third `ROGUE M2` tile. `drop` and `heap` turn
 red when they exceed their thresholds.
 
 ### Serial output (115200 baud)
 
+- `capture ACTIVE -> <file>` — the pcapng was opened lazily (on the first frame
+  to write), not at boot.
 - `NEW AP: bssid=… ch=… rssi=… ssid=…` — first time a beacon is seen.
 - `ASSOC AP …` / `DISASSOC CLI …` — an attack was sent toward an AP or a
   broadcast to its clients.
