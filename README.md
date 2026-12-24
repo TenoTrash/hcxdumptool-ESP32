@@ -50,6 +50,8 @@ hashcat / JtR.
 - Anti-flicker status screen (8-bit sprite) with a channel-coverage strip,
   live "loot" counters (distinct handshakes and distinct PMKID sources), and
   channel-hold/REC indicators, plus verbose USB serial telemetry.
+- The HANDSHAKES tile now counts crackable pairs `(M1|M3)+(M2|M4)` — including
+  the rogue-AP M1+M2 pair — so it matches `hcxpcapngtool`'s pair rule.
 - Per-channel dwell telemetry (`[coverage]` line every 30 s) to verify the hop
   sequence actually covers the whole band and does not get stuck on one channel.
 - Display sleeps after 30 s idle; wake with any key.
@@ -83,7 +85,7 @@ cd firmware
 pio run
 ```
 
-The post-build script produces `dist/hcxdumptool-esp32s3-v0.8.1-merged.bin`
+The post-build script produces `dist/hcxdumptool-esp32s3-v0.8.2-merged.bin`
 (`-rogueap-` when `APLESS_ROGUE_AP=1`), a single image containing bootloader +
 partition table + application.
 
@@ -143,21 +145,21 @@ in `firmware/src/main.cpp` and rebuild, or pass `-DAPLESS_ROGUE_AP=1` as a build
 flag (e.g. `PLATFORMIO_BUILD_FLAGS="-DAPLESS_ROGUE_AP=1" pio run`).
 
 A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
-[`dist/hcxdumptool-esp32s3-v0.8.1-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.1-rogueap-merged.bin).
-The regular [`dist/hcxdumptool-esp32s3-v0.8.1-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.1-merged.bin)
+[`dist/hcxdumptool-esp32s3-v0.8.2-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.2-rogueap-merged.bin).
+The regular [`dist/hcxdumptool-esp32s3-v0.8.2-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.2-merged.bin)
 stays at the default (rogue AP **off**).
 
 ## Flash
 
 **M5Launcher (recommended):** put
-[`dist/hcxdumptool-esp32s3-v0.8.1-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.1-merged.bin) on
+[`dist/hcxdumptool-esp32s3-v0.8.2-merged.bin`](dist/hcxdumptool-esp32s3-v0.8.2-merged.bin) on
 the SD card and launch it from M5Launcher.
 
 **esptool:**
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
-  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.8.1-merged.bin
+  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.8.2-merged.bin
 ```
 
 ## Usage

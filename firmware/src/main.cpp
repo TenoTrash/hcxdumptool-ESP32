@@ -269,37 +269,38 @@ static uint8_t  s_pmkidAp[LOOT_PMKID_MAX][6];
 static int      s_pmkidApCount = 0;
 static uint32_t s_pmkidCount = 0;
 
-/* Tabla chica de M1 vistos (AP, cliente, replay) para validar que un M2 cierra
- * un handshake real: M2.replay == M1.replay del mismo par. Sobrescrita FIFO. */
-#define M1_SEEN_MAX 32
-struct m1_seen_t {
-    uint8_t  ap[6];
-    uint8_t  client[6];
-    uint64_t replay;
+/* Progreso del handshake por par (AP, cliente): bits de los mensajes vistos.
+ * M1=0x1, M2=0x2, M3=0x4, M4=0x8. Solo alimenta el contador de la UI
+ * (s_handshakeCount); es independiente del dedup de escritura del pcapng. */
+struct hs_prog_t {
+    uint8_t ap[6];
+    uint8_t client[6];
+    uint8_t mask;
 };
-static m1_seen_t s_m1Seen[M1_SEEN_MAX];
-static int      s_m1SeenCount = 0;
-static int      s_m1SeenNext  = 0;
+static hs_prog_t s_hsProg[LOOT_HS_MAX];
+static int       s_hsProgCount = 0;
 
-static bool m1Seen(const uint8_t *ap, const uint8_t *client, uint64_t replay)
+static hs_prog_t *findHsProg(const uint8_t *ap, const uint8_t *client)
 {
-    for (int i = 0; i < s_m1SeenCount; i++) {
-        if (s_m1Seen[i].replay == replay &&
-            memcmp(s_m1Seen[i].ap, ap, 6) == 0 &&
-            memcmp(s_m1Seen[i].client, client, 6) == 0) return true;
+    for (int i = 0; i < s_hsProgCount; i++) {
+        if (memcmp(s_hsProg[i].ap, ap, 6) == 0 &&
+            memcmp(s_hsProg[i].client, client, 6) == 0) return &s_hsProg[i];
     }
-    return false;
+    return nullptr;
 }
 
-static void rememberM1(const uint8_t *ap, const uint8_t *client, uint64_t replay)
+/* Devuelve el slot del par, creándolo si hace falta. Si la tabla se llena
+ * (LOOT_HS_MAX), deja de trackear pares nuevos, igual que el resto del botín. */
+static hs_prog_t *getHsProg(const uint8_t *ap, const uint8_t *client)
 {
-    if (m1Seen(ap, client, replay)) return;
-    int slot;
-    if (s_m1SeenCount < M1_SEEN_MAX) slot = s_m1SeenCount++;
-    else slot = s_m1SeenNext++ % M1_SEEN_MAX;
-    memcpy(s_m1Seen[slot].ap, ap, 6);
-    memcpy(s_m1Seen[slot].client, client, 6);
-    s_m1Seen[slot].replay = replay;
+    hs_prog_t *p = findHsProg(ap, client);
+    if (p) return p;
+    if (s_hsProgCount >= LOOT_HS_MAX) return nullptr;
+    p = &s_hsProg[s_hsProgCount++];
+    memcpy(p->ap, ap, 6);
+    memcpy(p->client, client, 6);
+    p->mask = 0;
+    return p;
 }
 
 /* marca el AP como "con botín" para cortar su ataque (definida más abajo) */
@@ -308,18 +309,23 @@ static void markApLoot(const uint8_t *ap_mac);
 /* Cuenta botín sobre tramas RX de EAPOL. Independiente del dedup de log. */
 static void countLoot(const rx_pkt_t &pkt)
 {
-    if (pkt.is_tx) return;   /* nunca contar el M1 que inyectamos */
-
     hcxpcap::eapol_info_t info;
     if (!hcxpcap::parseEapol(pkt.data, pkt.len, info)) return;
 
-    /* registrar el M1 (ANonce del AP) para poder validar el M2 */
-    if (info.handshake == 1) {
-        rememberM1(info.mac_ap, info.mac_client, info.replay_count);
+    /* Registrar el bit del mensaje (1..4) ANTES del filtro is_tx: el M1 rogue
+     * inyectado llega con is_tx=true y debe marcar su bit M1. */
+    if (info.handshake >= 1 && info.handshake <= 4) {
+        hs_prog_t *prog = getHsProg(info.mac_ap, info.mac_client);
+        if (prog) prog->mask |= (uint8_t)(1u << (info.handshake - 1));
     }
 
-    /* handshake usable: M2 que cierra un M1 visto del mismo par y replay */
-    if (info.handshake == 2 && m1Seen(info.mac_ap, info.mac_client, info.replay_count)) {
+    if (pkt.is_tx) return;   /* los frames que transmitimos NO son botín propio */
+
+    /* Pares crackeables: (M1|M3) y (M2|M4), la regla de pares de hcxpcapngtool
+     * (M12/M14/M32/M34). Dedup por AP+cliente vía s_hsSeen. Solo es el número
+     * de la UI: no llama markApLoot ni toca got_loot/attack_count. */
+    hs_prog_t *prog = findHsProg(info.mac_ap, info.mac_client);
+    if (prog && (prog->mask & 0x5) != 0 && (prog->mask & 0xA) != 0) {
         bool seen = false;
         for (int i = 0; i < s_hsSeenCount; i++) {
             if (memcmp(s_hsSeen[i].ap, info.mac_ap, 6) == 0 &&
@@ -336,7 +342,6 @@ static void countLoot(const rx_pkt_t &pkt)
             }
             s_handshakeCount++;
         }
-        markApLoot(info.mac_ap);
     }
 
     /* APs distintos que entregaron PMKID (dedup por mac_ap) */
