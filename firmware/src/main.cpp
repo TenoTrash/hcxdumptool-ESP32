@@ -834,7 +834,7 @@ static void rogueWriteCustomBlock(const rx_pkt_t &pkt)
 
 /* beacon / probe response: escribir solo el PRIMERO por BSSID (addr3 = BSSID
  * en ambos subtipos; el conservado trae el RSN IE que usa hcxpcapngtool).    */
-#define AP_WRITTEN_MAX 128
+#define AP_WRITTEN_MAX 256
 static uint8_t  s_apWritten[AP_WRITTEN_MAX][6];
 static uint32_t s_apWrittenLast[AP_WRITTEN_MAX];  /* millis() de acceso (LRU) */
 static int      s_apWrittenCount = 0;
@@ -904,7 +904,7 @@ static bool cliApWritten(const uint8_t *client, const uint8_t *bssid)
  * counter). Las retransmisiones exactas (mismo replay, mismo tipo) se
  * descartan para no inflar el pcapng. Tabla separada de eapolAlreadyLogged
  * (que solo evita spam en el log). Evicción LRU como s_apWritten. */
-#define EAPOL_WRITTEN_MAX 128
+#define EAPOL_WRITTEN_MAX 256
 struct eapol_written_key_t {
     uint8_t  ap[6];
     uint8_t  client[6];
