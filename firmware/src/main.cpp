@@ -823,6 +823,113 @@ static void rogueWriteCustomBlock(const rx_pkt_t &pkt)
 }
 #endif /* APLESS_ROGUE_AP */
 
+/*---------------------------------------------------------------------------*/
+/* Filtro de ESCRITURA al pcapng (writerTask): reduce el tamaño del archivo  */
+/* sin tocar el tracking ni los contadores. TODO se sigue encolando y se      */
+/* procesa (processBeaconForAttack, trackClient, logEapol, rogue y la UI ven  */
+/* todos los frames igual); esto solo decide QUÉ se escribe a la microSD.     */
+/*---------------------------------------------------------------------------*/
+
+/* beacon / probe response: escribir solo el PRIMERO por BSSID (addr3 = BSSID
+ * en ambos subtipos; el conservado trae el RSN IE que usa hcxpcapngtool).    */
+#define AP_WRITTEN_MAX 128
+static uint8_t  s_apWritten[AP_WRITTEN_MAX][6];
+static uint32_t s_apWrittenLast[AP_WRITTEN_MAX];  /* millis() de acceso (LRU) */
+static int      s_apWrittenCount = 0;
+
+static bool bssidWritten(const uint8_t *bssid)
+{
+    uint32_t now = millis();
+    for (int i = 0; i < s_apWrittenCount; i++) {
+        if (memcmp(s_apWritten[i], bssid, 6) == 0) {
+            s_apWrittenLast[i] = now;   /* refrescar LRU */
+            return true;
+        }
+    }
+    int slot;
+    if (s_apWrittenCount < AP_WRITTEN_MAX) {
+        slot = s_apWrittenCount++;
+    } else {
+        int oldest = 0;
+        for (int i = 1; i < AP_WRITTEN_MAX; i++) {
+            if (s_apWrittenLast[i] < s_apWrittenLast[oldest]) oldest = i;
+        }
+        slot = oldest;
+    }
+    memcpy(s_apWritten[slot], bssid, 6);
+    s_apWrittenLast[slot] = now;
+    return false;
+}
+
+/* assoc/reassoc req: escribir el primero por (cliente+BSSID) y SIEMPRE
+ * cualquiera que traiga PMKID (evita floodear con reintentos idénticos). */
+#define CLI_AP_WRITTEN_MAX 64
+struct cliap_written_t {
+    uint8_t client[6];
+    uint8_t bssid[6];
+};
+static cliap_written_t s_cliApWritten[CLI_AP_WRITTEN_MAX];
+static uint32_t        s_cliApLast[CLI_AP_WRITTEN_MAX];
+static int             s_cliApCount = 0;
+
+static bool cliApWritten(const uint8_t *client, const uint8_t *bssid)
+{
+    uint32_t now = millis();
+    for (int i = 0; i < s_cliApCount; i++) {
+        if (memcmp(s_cliApWritten[i].client, client, 6) == 0 &&
+            memcmp(s_cliApWritten[i].bssid, bssid, 6) == 0) {
+            s_cliApLast[i] = now;
+            return true;
+        }
+    }
+    int slot;
+    if (s_cliApCount < CLI_AP_WRITTEN_MAX) {
+        slot = s_cliApCount++;
+    } else {
+        int oldest = 0;
+        for (int i = 1; i < CLI_AP_WRITTEN_MAX; i++) {
+            if (s_cliApLast[i] < s_cliApLast[oldest]) oldest = i;
+        }
+        slot = oldest;
+    }
+    memcpy(s_cliApWritten[slot].client, client, 6);
+    memcpy(s_cliApWritten[slot].bssid, bssid, 6);
+    s_cliApLast[slot] = now;
+    return false;
+}
+
+/* Decide si un paquete encolado se escribe al pcapng. */
+static bool shouldWrite(const rx_pkt_t &pkt)
+{
+    if (pkt.is_tx) return true;   /* el M1 inyectado (rogue) siempre se escribe */
+
+    uint8_t type    = (pkt.data[0] >> 2) & 0x03;
+    uint8_t subtype = (pkt.data[0] >> 4) & 0x0F;
+
+    /* EAPOL (datos): SIEMPRE se escribe, sin dedup. */
+    if (type == 2 && hcxpcap::isEapolFrame(pkt.data, pkt.len)) return true;
+
+    if (type != 0) return false;      /* resto de data/ctl: no se escribe */
+
+    if (subtype == 0x4) return false; /* probe req: no aporta al hash */
+
+    if (subtype == 0x8 || subtype == 0x5) {
+        /* beacon / probe resp: primero por BSSID (addr3 = frame+16). */
+        if (pkt.len < 22) return false;
+        return !bssidWritten(pkt.data + 16);
+    }
+
+    if (subtype == 0x0 || subtype == 0x2) {
+        /* assoc/reassoc req: primero por (cliente+BSSID), o siempre con PMKID. */
+        if (pkt.len < 24) return false;
+        uint8_t pmkid[16];
+        if (hcxpcap::extractPmkidFromAssoc(pkt.data, pkt.len, pmkid)) return true;
+        return !cliApWritten(pkt.data + 10, pkt.data + 16);
+    }
+
+    return false;
+}
+
 /* Writer task: drain RX queue -> EPB -> SD. Aquí sí se puede loguear. */
 static void writerTask(void *arg)
 {
@@ -834,15 +941,17 @@ static void writerTask(void *arg)
         if (xQueueReceive(s_rxQueue, &pkt, portMAX_DELAY) != pdTRUE) continue;
 
         uint64_t tsNs = pkt.ts_us * 1000ULL;
-        bool ok = hcxpcap::writePacket(fileWrite, &s_outFile, tsNs,
-                                       pkt.freq_mhz, pkt.rssi,
-                                       pkt.data, pkt.len,
-                                       !pkt.is_tx);
-        if (ok) {
-            s_rxCount++;
-        } else {
-            s_writeErr++;
-            s_dropped++;
+        if (shouldWrite(pkt)) {
+            bool ok = hcxpcap::writePacket(fileWrite, &s_outFile, tsNs,
+                                           pkt.freq_mhz, pkt.rssi,
+                                           pkt.data, pkt.len,
+                                           !pkt.is_tx);
+            if (ok) {
+                s_rxCount++;
+            } else {
+                s_writeErr++;
+                s_dropped++;
+            }
         }
 
         /* loguear detalle: primeros 40 paquetes + luego 1 de cada 100 */
@@ -1090,6 +1199,13 @@ static void drawStatusContent(T &g)
 
     /* --- pie de salud --- */
     uint32_t freeK = (uint32_t)(ESP.getFreeHeap() / 1024);
+
+    /* heap en su propia línea, una fila por encima del footer (x=2) */
+    g.setTextSize(1);
+    g.setTextColor((freeK < 40) ? TFT_RED : TFT_DARKGREY, TFT_BLACK);
+    g.setCursor(2, H - 22);
+    g.printf("heap %uK", (unsigned)freeK);
+
     int hY = H - 10;
     g.setTextColor(TFT_DARKGREY, TFT_BLACK);
     g.setCursor(2, hY);
@@ -1097,9 +1213,7 @@ static void drawStatusContent(T &g)
     g.setTextColor((s_dropped > 0) ? TFT_RED : TFT_DARKGREY, TFT_BLACK);
     g.print((unsigned)s_dropped);
     g.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    g.printf(" tx %u/%u heap ", (unsigned)s_txOk, (unsigned)s_txFail);
-    g.setTextColor((freeK < 40) ? TFT_RED : TFT_DARKGREY, TFT_BLACK);
-    g.printf("%uK", (unsigned)freeK);
+    g.printf(" tx %u/%u", (unsigned)s_txOk, (unsigned)s_txFail);
 }
 
 static void drawStatus()
@@ -1183,7 +1297,8 @@ void setup()
         Serial.println("FATAL: no se pudo crear el archivo");
         for (;;) { delay(1000); }
     }
-    if (!hcxpcap::writeHeader(fileWrite, &s_outFile, mac, SNAPLEN)) {
+    if (!hcxpcap::writeHeader(fileWrite, &s_outFile, mac, SNAPLEN,
+                              "hcxdumptool-esp32 " FW_VERSION)) {
         Serial.println("WARN: error escribiendo cabecera pcapng");
     }
     /* custom block (formato hcxdumptool) — metadata en cero en captura pasiva */

@@ -36,6 +36,11 @@ hashcat / JtR.
 - PMKID detection in both **vendor IE (0xDD)** and **RSN IE (0x30)** formats.
 - pcapng output (`SHB`/`IDB`/`EPB` + radiotap + hcxdumptool custom block) on the
   microSD under `/hcxdumptool-esp32/`.
+- **Write filtering keeps the pcapng small**: only the first beacon/probe
+  response per BSSID is stored, probe requests are never written, and
+  (re)association requests are deduped per client+BSSID (any that carry a PMKID
+  are always kept). Every EAPOL frame is always written, and the attack tracking
+  and UI counters still see every frame regardless of what reaches the file.
 - Anti-flicker status screen (8-bit sprite) with a channel-coverage strip,
   live "loot" counters (distinct handshakes and distinct PMKID sources), and
   channel-hold/REC indicators, plus verbose USB serial telemetry.
@@ -72,7 +77,7 @@ cd firmware
 pio run
 ```
 
-The post-build script produces `dist/hcxdumptool-esp32s3-v0.5-merged.bin`
+The post-build script produces `dist/hcxdumptool-esp32s3-v0.6-merged.bin`
 (`-rogueap-` when `APLESS_ROGUE_AP=1`), a single image containing bootloader +
 partition table + application.
 
@@ -132,21 +137,21 @@ in `firmware/src/main.cpp` and rebuild, or pass `-DAPLESS_ROGUE_AP=1` as a build
 flag (e.g. `PLATFORMIO_BUILD_FLAGS="-DAPLESS_ROGUE_AP=1" pio run`).
 
 A prebuilt image with `APLESS_ROGUE_AP 1` is provided as
-[`dist/hcxdumptool-esp32s3-v0.5-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-rogueap-merged.bin).
-The regular [`dist/hcxdumptool-esp32s3-v0.5-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-merged.bin)
+[`dist/hcxdumptool-esp32s3-v0.6-rogueap-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-rogueap-merged.bin).
+The regular [`dist/hcxdumptool-esp32s3-v0.6-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-merged.bin)
 stays at the default (rogue AP **off**).
 
 ## Flash
 
 **M5Launcher (recommended):** put
-[`dist/hcxdumptool-esp32s3-v0.5-merged.bin`](dist/hcxdumptool-esp32s3-v0.5-merged.bin) on
+[`dist/hcxdumptool-esp32s3-v0.6-merged.bin`](dist/hcxdumptool-esp32s3-v0.6-merged.bin) on
 the SD card and launch it from M5Launcher.
 
 **esptool:**
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
-  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.5-merged.bin
+  write_flash 0x0 dist/hcxdumptool-esp32s3-v0.6-merged.bin
 ```
 
 ## Usage
@@ -177,7 +182,8 @@ CH 6 *                                     REC ●
 
 APs 14   STA 7
 deauth 28
-pkt 1234  drop 0  tx 200/30  heap 148K
+heap 148K
+pkt 1234  drop 0  tx 200/30
 ```
 
 `*` = channel hold active. `●` = REC (writing to SD). The rogue build

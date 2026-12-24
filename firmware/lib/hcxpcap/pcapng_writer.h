@@ -13,8 +13,11 @@ namespace hcxpcap {
  * (SdFat's File on M5Stack, Arduino fs::File, a FIFO, ...). */
 typedef bool (*WriteFn)(const uint8_t *data, size_t len, void *ctx);
 
-/* Writes Section Header Block + Interface Description Block. */
-bool writeHeader(WriteFn out, void *ctx, const uint8_t mac[6], uint32_t snaplen);
+/* Writes Section Header Block + Interface Description Block.
+ * `appname` se escribe en la opción SHB_USER_APPL (debe ser un C-string
+ * NUL-terminado; se copia con strlen, no es retenido por la lib). */
+bool writeHeader(WriteFn out, void *ctx, const uint8_t mac[6], uint32_t snaplen,
+                 const char *appname);
 
 /* Writes one Enhanced Packet Block: minimal radiotap header + 802.11 frame.
  * `has_fcs` setea la flag FCS del radiotap: las tramas RX del ESP32 incluyen
