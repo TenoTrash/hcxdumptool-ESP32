@@ -21,9 +21,17 @@ size_t buildDisassoc(uint8_t *dst, const uint8_t *client, const uint8_t *ap,
 size_t buildAuthReq(uint8_t *dst, const uint8_t *ap, const uint8_t *client);
 
 /* Association request (clientless PMKID attack): el RSN IE no lleva PMKID;
- * el PMKID lo aporta la respuesta M1 del AP. Largo variable. */
+ * el PMKID lo aporta la respuesta M1 del AP. Largo variable. `gcs`/`pcs`/`akm`
+ * son los selectores RSN reales del AP (4 bytes c/u); si alguno es nullptr se
+ * usa el fallback CCMP/CCMP/PSK. */
 size_t buildAssocReq(uint8_t *dst, const uint8_t *ap, const uint8_t *client,
-                     const uint8_t *essid, uint8_t essid_len);
+                     const uint8_t *essid, uint8_t essid_len,
+                     const uint8_t *gcs, const uint8_t *pcs, const uint8_t *akm);
+
+/* Null-function data frame (24 bytes, sin cuerpo): type=DATA, subtype=NULL(0x4),
+ * to_ds=1, addr1=BSSID(ap), addr2=cliente, addr3=BSSID. Usado como keepalive
+ * best-effort para sostener la pseudo-sesión del ataque clientless. */
+size_t buildNull(uint8_t *dst, const uint8_t *ap, const uint8_t *client);
 
 /* --- Rogue AP (AP-less real de ZerBea): builders de CUERPO de trama. ---
  * Devuelven el largo del CUERPO (sin cabecera MAC 802.11) y no dependen de

@@ -168,7 +168,41 @@ uint16_t getRsnCaps(const uint8_t *frame, uint16_t len)
 
 bool mfpRequired(const uint8_t *frame, uint16_t len)
 {
-    return (getRsnCaps(frame, len) & 0x0080) != 0;  /* MFPR (bit 7) */
+    /* MFPR (required) = bit 6 = 0x0040; 0x0080 es MFPC (capable). */
+    return (getRsnCaps(frame, len) & 0x0040) != 0;
+}
+
+bool extractRsnSelectors(const uint8_t *frame, uint16_t len,
+                         uint8_t gcs[4], uint8_t pcs[4], uint8_t akm[4])
+{
+    uint16_t off = ieOffset(0x8);  /* beacon/probe response */
+    while (off + 2 <= len) {
+        uint8_t id = frame[off];
+        uint8_t ln = frame[off + 1];
+        off += 2;
+        if (off + ln > len) break;
+        if (id == 0x30 && ln >= 12) {
+            const uint8_t *p = frame + off;   /* version(2) + group(4) + pcount(2) */
+            const uint8_t *end = frame + off + ln;
+            if (p + 8 > end) break;
+            memcpy(gcs, p + 2, 4);            /* group cipher suite */
+            uint16_t pcount = p[6] | (p[7] << 8);
+            if (pcount < 1) break;
+            const uint8_t *q = p + 8;
+            if (q + (size_t)pcount * 4 > end) break;
+            memcpy(pcs, q, 4);                /* primer pairwise cipher suite */
+            q += (size_t)pcount * 4;
+            if (q + 2 > end) break;
+            uint16_t acount = q[0] | (q[1] << 8);
+            q += 2;
+            if (acount < 1) break;
+            if (q + (size_t)acount * 4 > end) break;
+            memcpy(akm, q, 4);                /* primer AKM suite */
+            return true;
+        }
+        off += ln;
+    }
+    return false;
 }
 
 uint8_t assocReqVariant(const uint8_t *frame, uint16_t len)

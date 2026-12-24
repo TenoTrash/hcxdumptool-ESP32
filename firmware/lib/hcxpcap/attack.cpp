@@ -70,8 +70,15 @@ static const uint8_t assoc_body[] = {
     0x3b, 0x04, 0x51, 0x51, 0x53, 0x54
 };
 
+/* Offsets de los selectores dentro de `assoc_body` (RSN IE fija):
+ * group cipher, pairwise cipher y AKM. */
+#define ASSOC_RSN_GROUP_OFF    20
+#define ASSOC_RSN_PAIRWISE_OFF 26
+#define ASSOC_RSN_AKM_OFF      32
+
 size_t buildAssocReq(uint8_t *dst, const uint8_t *ap, const uint8_t *client,
-                     const uint8_t *essid, uint8_t essid_len)
+                     const uint8_t *essid, uint8_t essid_len,
+                     const uint8_t *gcs, const uint8_t *pcs, const uint8_t *akm)
 {
     size_t i = buildMgmtHdr(dst, 0x00, ap, client, ap);  /* subtype assoc req */
     dst[i++] = 0x31; dst[i++] = 0x04;   /* capability */
@@ -81,9 +88,32 @@ size_t buildAssocReq(uint8_t *dst, const uint8_t *ap, const uint8_t *client,
         memcpy(dst + i, essid, essid_len);
         i += essid_len;
     }
-    memcpy(dst + i, assoc_body, sizeof(assoc_body));
-    i += sizeof(assoc_body);
+    /* copiar el cuerpo y parchear los selectores RSN con los del AP; si no se
+     * pudieron parsear, queda el fallback CCMP/CCMP/PSK de assoc_body. */
+    uint8_t body[sizeof(assoc_body)];
+    memcpy(body, assoc_body, sizeof(body));
+    if (gcs != nullptr && pcs != nullptr && akm != nullptr) {
+        memcpy(body + ASSOC_RSN_GROUP_OFF,    gcs, 4);
+        memcpy(body + ASSOC_RSN_PAIRWISE_OFF, pcs, 4);
+        memcpy(body + ASSOC_RSN_AKM_OFF,      akm, 4);
+    }
+    memcpy(dst + i, body, sizeof(body));
+    i += sizeof(body);
     return i;
+}
+
+size_t buildNull(uint8_t *dst, const uint8_t *ap, const uint8_t *client)
+{
+    dst[0] = 0x48;                       /* type=DATA(2), subtype=NULL-function(0x4) */
+    dst[1] = 0x01;                       /* to_ds=1 (cliente -> AP) */
+    dst[2] = (uint8_t)(ATTACK_DURATION & 0xff);
+    dst[3] = (uint8_t)(ATTACK_DURATION >> 8);
+    memcpy(dst + 4,  ap, 6);             /* addr1 = BSSID */
+    memcpy(dst + 10, client, 6);         /* addr2 = cliente (SA) */
+    memcpy(dst + 16, ap, 6);             /* addr3 = BSSID */
+    dst[22] = 0x00;  /* sequence (en_sys_seq=false) */
+    dst[23] = 0x00;
+    return 24;
 }
 
 /*---------------------------------------------------------------------------*/

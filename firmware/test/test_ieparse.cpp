@@ -31,7 +31,7 @@ static const uint8_t beacon_psk[] = {
     0x00, 0x00                                    /* RSN caps = 0x0000 */
 };
 
-/* Beacon WPA2-PSK con PMF requerido: SSID "mfpr", caps=0x0080 (MFPR). */
+/* Beacon WPA2-PSK con PMF requerido: SSID "mfpr", caps=0x0040 (MFPR, bit 6). */
 static const uint8_t beacon_mfpr[] = {
     0x80, 0x00,
     0x00, 0x00,
@@ -50,7 +50,29 @@ static const uint8_t beacon_mfpr[] = {
     0x00, 0x0f, 0xac, 0x04,
     0x01, 0x00,
     0x00, 0x0f, 0xac, 0x02,
-    0x80, 0x00                                    /* RSN caps = 0x0080 (MFPR) */
+    0x40, 0x00                                    /* RSN caps = 0x0040 (MFPR) */
+};
+
+/* Beacon WPA2-PSK con PMF solo capaz: SSID "mfpc", caps=0x0080 (MFPC, bit 7). */
+static const uint8_t beacon_mfpc[] = {
+    0x80, 0x00,
+    0x00, 0x00,
+    0xff,0xff,0xff,0xff,0xff,0xff,
+    0x02,0x00,0x00,0x00,0x00,0x03,
+    0x02,0x00,0x00,0x00,0x00,0x03,
+    0x00, 0x00,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x64, 0x00,
+    0x31, 0x04,
+    0x00, 0x04, 'm','f','p','c',
+    0x30, 0x14,
+    0x01, 0x00,
+    0x00, 0x0f, 0xac, 0x04,
+    0x01, 0x00,
+    0x00, 0x0f, 0xac, 0x04,
+    0x01, 0x00,
+    0x00, 0x0f, 0xac, 0x02,
+    0x80, 0x00                                    /* RSN caps = 0x0080 (MFPC) */
 };
 
 /* Buffer crudo de IEs: key data de un M1 con PMKID en vendor IE (00-0F-AC:04). */
@@ -96,13 +118,21 @@ int main()
     assert(hcxpcap::getRsnCaps(beacon_psk, sizeof(beacon_psk)) == 0x0000);
     assert(hcxpcap::mfpRequired(beacon_psk, sizeof(beacon_psk)) == false);
 
-    /* 2. Beacon con MFPR. */
+    /* 2. Beacon con MFPR (0x0040) -> required. */
     slen = hcxpcap::extractSsid(beacon_mfpr, sizeof(beacon_mfpr), 0x8, ssid, sizeof(ssid));
     assert(slen == 4);
     assert(std::strcmp(ssid, "mfpr") == 0);
     assert(hcxpcap::beaconIsPsk(beacon_mfpr, sizeof(beacon_mfpr)) == true);
-    assert(hcxpcap::getRsnCaps(beacon_mfpr, sizeof(beacon_mfpr)) == 0x0080);
+    assert(hcxpcap::getRsnCaps(beacon_mfpr, sizeof(beacon_mfpr)) == 0x0040);
     assert(hcxpcap::mfpRequired(beacon_mfpr, sizeof(beacon_mfpr)) == true);
+
+    /* 2b. Beacon con MFPC (0x0080) -> capaz, pero NO required. */
+    slen = hcxpcap::extractSsid(beacon_mfpc, sizeof(beacon_mfpc), 0x8, ssid, sizeof(ssid));
+    assert(slen == 4);
+    assert(std::strcmp(ssid, "mfpc") == 0);
+    assert(hcxpcap::beaconIsPsk(beacon_mfpc, sizeof(beacon_mfpc)) == true);
+    assert(hcxpcap::getRsnCaps(beacon_mfpc, sizeof(beacon_mfpc)) == 0x0080);
+    assert(hcxpcap::mfpRequired(beacon_mfpc, sizeof(beacon_mfpc)) == false);
 
     /* 3. PMKID en vendor IE (key data de un M1). */
     uint8_t pmkid[16];
